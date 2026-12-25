@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+root=$(findmnt -no SOURCE /)
+disk=/dev/$(lsblk -no PKNAME "$root")
+num=$(cat "/sys/class/block/${root##*/}/partition")
+echo ', +' | sfdisk --no-reread --force -N "$num" "$disk"
+partx -u --nr "$num" "$disk"
+resize2fs "$root"
+ssh-keygen -A
+systemctl start ssh.socket
+mkdir -p /var/lib/bina-tv
+touch /var/lib/bina-tv/firstboot-done

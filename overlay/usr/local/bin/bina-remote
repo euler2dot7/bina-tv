@@ -1,0 +1,216 @@
+#!/usr/bin/python3
+"""Web remote for phones and laptops on the home network: http://bina-tv.local
+systemd starts it when a page is opened, and it leaves after a few idle minutes, so it normally uses no memory."""
+import base64, hashlib, importlib.machinery, importlib.util, ipaddress, json, os, re, socket, subprocess, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlsplit
+
+RUN = "/run/bina-tv"
+CONF = os.environ.get("BINA_CONF", "/boot/firmware/tv")
+PAGE = os.environ.get("BINA_PAGE", "/usr/share/bina-tv/remote.html")
+YT = os.environ.get("BINA_YT", "/usr/local/bin/bina-yt")
+IDLE = int(os.environ.get("BINA_IDLE", "300"))
+MEDIA = {"mp4", "mkv", "avi", "mov", "m4v", "ts", "m2ts", "webm", "mpg", "mpeg", "wmv", "flv", "mp3", "flac", "ogg", "m4a"}
+KEYS = {"up", "down", "left", "right", "ok", "back", "home", "play", "stop", "next", "prev"}
+TYPES = ["channels", "files", "web", "network", "power", "youtube"]
+last_used = time.monotonic()
+
+class Problem(Exception):
+    """Something to tell the user."""
+
+def clean(s, limit=200): return re.sub(r"[\x00-\x1f\x7f]+", " ", str(s or "")).strip()[:limit]
+
+def tell(*fields):
+    """Send one command to the launcher."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try: s.settimeout(2); s.sendto("\t".join(map(str, fields)).encode()[:2000], f"{RUN}/control.sock")
+    except OSError: raise Problem("The TV screen is not running")
+    finally: s.close()
+
+def mpv(*commands):
+    """Ask the video player; returns one answer per command, or nothing when no video is playing."""
+    s = socket.socket(socket.AF_UNIX); s.settimeout(.6); got = {}
+    try:
+        s.connect(f"{RUN}/mpv.sock")
+        s.sendall(b"".join(json.dumps({"command": c, "request_id": i + 1}).encode() + b"\n" for i, c in enumerate(commands)))
+        for line in s.makefile():
+            m = json.loads(line)
+            if m.get("request_id"): got[m["request_id"]] = m.get("data")
+            if len(got) == len(commands): break
+    except (OSError, ValueError): return []
+    finally: s.close()
+    return [got.get(i + 1) for i in range(len(commands))]
+
+def state():
+    try:
+        with open(f"{RUN}/state", encoding="utf-8", errors="replace") as f: st = dict(l.rstrip("\n").split("\t", 1) for l in f if "\t" in l)
+    except OSError: raise Problem("The TV screen is not running")
+    st["live"] = st.get("live") == "1"
+    if st.get("kind") == "video":
+        a = mpv(["get_property", "pause"], ["get_property", "time-pos"], ["get_property", "duration"])
+        if a: st.update(paused=bool(a[0]), position=a[1] or 0, duration=0 if st["live"] else a[2] or 0)
+    return st
+
+def apps():
+    """The tiles, numbered as the launcher numbers them."""
+    out = []
+    try:
+        with open(f"{CONF}/apps.conf", encoding="utf-8", errors="replace") as f:
+            for l in f:
+                p = [x.strip() for x in l.strip().split("|")] + ["", "", ""]
+                if p[0] and p[0][0] != "#" and p[1].lower() in TYPES and len(out) < 12:
+                    out.append({"id": len(out), "name": p[0], "type": p[1].lower(), "target": p[2]})
+    except OSError: pass
+    return out
+
+def channels(app):
+    out, name, group, path = [], "", "", os.path.join(CONF, app["target"])
+    try:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
+            for l in map(str.strip, f):
+                if l.startswith("#EXTINF"):
+                    m = re.match(r'(?:[^",]|"[^"]*")*,(.*)', l); name = m[1].strip() if m else ""
+                    g = re.search(r'group-title="([^"]*)"', l); group = g[1] if g else ""
+                elif l and l[0] != "#" and len(out) < 5000: out.append({"name": name or l, "group": group, "url": l}); name = group = ""
+    except OSError: pass
+    return out
+
+def inside(root, path):
+    """The real path, only if it lies in the folder that the tile shows."""
+    root, p = os.path.realpath(root or "/media"), os.path.realpath(path or root or "/media")
+    if p != root and not p.startswith(root.rstrip("/") + "/"): raise Problem("That file is not in a video folder")
+    return root, p
+
+def files(app, path):
+    root, p = inside(app["target"], path); rows = []
+    try:
+        for e in os.scandir(p):
+            if e.name[0] == ".": continue
+            if e.is_dir(): rows.append({"name": e.name, "path": e.path, "folder": True})
+            elif e.name.rsplit(".", 1)[-1].lower() in MEDIA: rows.append({"name": e.name, "path": e.path, "info": f"{e.stat().st_size / 1e6:.0f} MB"})
+    except OSError: pass
+    rows.sort(key=lambda r: (not r.get("folder"), r["name"].lower()))
+    return {"title": os.path.basename(p) if p != root else app["name"], "up": os.path.dirname(p) if p != root else None, "items": rows[:2000]}
+
+_yt, _yt_lock = None, threading.Lock()
+def youtube(what, *a):
+    """Reuse the TV's own YouTube helper, collecting its rows instead of printing them."""
+    global _yt
+    with _yt_lock:
+        if _yt is None:
+            loader = importlib.machinery.SourceFileLoader("bina_yt", YT); spec = importlib.util.spec_from_loader("bina_yt", loader)
+            _yt = importlib.util.module_from_spec(spec); loader.exec_module(_yt)
+        rows = []; _yt.out = lambda *f: rows.append([clean(x, 300) for x in f])
+        if what == "save": _yt.store("channels.tsv", [c for c in _yt.load("channels.tsv") if c[0] != a[0]] + [list(a)]); return {}
+        if what == "forget": _yt.store("channels.tsv", [c for c in _yt.load("channels.tsv") if c[0] != a[0]]); return {}
+        saved = [{"id": c[0], "name": c[1]} for c in _yt.load("channels.tsv") if len(c) > 1]
+        if what == "home": return {"title": "YouTube", "items": [], "saved": saved, "recent": [r[0] for r in _yt.load("searches.tsv")]}
+        try: {"search": _yt.search, "channel": _yt.channel, "feed": _yt.feed}[what](*a)
+        except Exception as e: print(f"youtube {what}: {e!r}", file=sys.stderr); raise Problem("YouTube did not answer")
+    items = [dict(zip(("kind", "name", "info", "id", "channel", "channelName"), (r + [""] * 7)[1:7])) for r in rows if r[0] == "I" and r[1] in ("video", "channel")]
+    return {"title": next((r[1] for r in rows if r[0] == "T"), ""), "items": items, "saved": saved}
+
+def open_link(url):
+    url = clean(url, 1500)
+    if not re.match(r"[a-z][a-z0-9+.-]*:", url, re.I): url = "https://" + url
+    u = urlsplit(url); host = (u.hostname or "").removeprefix("www.").removeprefix("m.")
+    if u.scheme.lower() not in ("http", "https") or not host or " " in url: raise Problem("That is not a web address")
+    url = u.scheme.lower() + url[len(u.scheme):]; vid = None
+    if host == "youtu.be": vid = u.path[1:].split("/")[0]
+    elif host in ("youtube.com", "music.youtube.com"):
+        vid = parse_qs(u.query).get("v", [""])[0] or (re.match(r"/(?:shorts|live|embed)/([^/]+)", u.path) or [None, None])[1]
+    if vid and re.fullmatch(r"[\w-]{11}", vid): tell("yt", vid, "video")
+    elif u.path.rsplit(".", 1)[-1].lower() in MEDIA | {"m3u8", "mpd"}: tell("play", url, clean(unquote(u.path.rsplit("/", 1)[-1])) or host)
+    else: tell("web", url, host)
+
+def cec(*args):
+    try: ok = subprocess.run(["cec-ctl", "-d", "/dev/cec0", "--to", "0", *args], capture_output=True, timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired): ok = False
+    if not ok: raise Problem("The TV did not accept that over HDMI")
+
+def act(d):
+    """Everything that a button on the page can do."""
+    do = d.get("do"); tiles = apps(); app = next((a for a in tiles if a["id"] == d.get("app")), None)
+    if do == "key" and d.get("key") in KEYS: tell("key", d["key"])
+    elif do == "text": tell("text", re.sub(r"[\x00-\x07\x09-\x1f\x7f]", "", str(d.get("text", "")))[:400]); d.get("enter") and (time.sleep(.1), tell("key", "ok"))
+    elif do == "app" and app: tell("app", app["id"])
+    elif do == "channel" and app and any(c["url"] == d.get("url") for c in channels(app)): tell("chan", app["id"], d["url"])
+    elif do == "file" and app and app["type"] == "files": p = inside(app["target"], str(d.get("path")))[1]; tell("play", p, clean(os.path.basename(p)))
+    elif do == "video" and re.fullmatch(r"[\w-]{11}", str(d.get("id"))): tell("yt", d["id"], clean(d.get("title")))
+    elif do == "link": open_link(d.get("url"))
+    elif do == "seek": mpv(["seek", float(d.get("to", 0)), "absolute"], ["show-progress"])
+    elif do in ("save", "forget") and re.fullmatch(r"UC[\w-]{22}", str(d.get("id"))): youtube(do, d["id"], *([clean(d.get("name"))] if do == "save" else []))
+    elif do == "volume" and d.get("way") in ("up", "down", "mute"):
+        cec("--user-control-pressed", "ui-cmd=" + {"up": "volume-up", "down": "volume-down", "mute": "mute"}[d["way"]]); cec("--user-control-released")
+    elif do == "tv" and d.get("way") in ("on", "standby"): cec("--image-view-on" if d["way"] == "on" else "--standby")
+    elif do == "power" and d.get("way") in ("poweroff", "reboot"): tell("power", d["way"])
+    else: raise Problem("The TV does not know that command")
+
+with open(PAGE, "rb") as f: page = f.read()
+def _hash(tag): return " ".join("'sha256-" + base64.b64encode(hashlib.sha256(m).digest()).decode() + "'" for m in re.findall(rb"<%s>(.*?)</%s>" % (tag, tag), page, re.S))
+CSP = f"default-src 'none'; connect-src 'self'; img-src 'self' data:; script-src {_hash(b'script')}; style-src {_hash(b'style')}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"; server_version = "bina-tv"; sys_version = ""; timeout = 30; disable_nagle_algorithm = True
+    def log_message(self, *a): pass
+
+    def reply(self, code, body, kind="application/json"):
+        if not isinstance(body, bytes): body = json.dumps(body, ensure_ascii=False).encode()
+        self.send_response(code)
+        for k, v in (("Content-Type", kind + "; charset=utf-8"), ("Content-Length", len(body)), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
+                     ("Referrer-Policy", "no-referrer"), ("Content-Security-Policy", CSP)): self.send_header(k, str(v))
+        self.end_headers()
+        if self.command != "HEAD": self.wfile.write(body)
+
+    def allowed(self):
+        """Only this home's devices, and only this page: not other web sites that happen to be open on them."""
+        peer = ipaddress.ip_address(self.client_address[0]); host = self.headers.get("Host", ""); name = re.sub(r":\d+$", "", host).strip("[]").lower()
+        try: ipaddress.ip_address(name); known = True
+        except ValueError: known = name in {"bina-tv" + s for s in ("", ".local", ".lan", ".home", ".home.arpa", ".internal")} | {"localhost"}
+        origin = self.headers.get("Origin")
+        return peer.is_private and known and origin in (None, "http://" + host) and self.headers.get("Sec-Fetch-Site", "none") in ("none", "same-origin")
+
+    def handle_one(self, work):
+        global last_used
+        last_used = time.monotonic()
+        try:
+            if not self.allowed(): self.close_connection = True; return self.reply(403, {"error": "Open this page from your home network at http://bina-tv.local"})
+            work()
+        except Problem as e: self.reply(409, {"error": str(e)})
+        except (ValueError, TypeError, KeyError, AttributeError) as e: print(f"{self.path}: {e!r}", file=sys.stderr); self.reply(400, {"error": "The TV did not understand that"})
+
+    def do_GET(self): self.handle_one(self.get)
+    do_HEAD = do_GET
+    def do_POST(self): self.handle_one(self.post)
+
+    def get(self):
+        u = urlsplit(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if u.path == "/": return self.reply(200, page, "text/html")
+        if u.path == "/api/state": return self.reply(200, state())
+        if u.path == "/api/library":
+            tiles = apps(); return self.reply(200, {"apps": [{k: a[k] for k in ("id", "name", "type")} for a in tiles],
+                                                    "channels": [dict(c, app=a["id"]) for a in tiles if a["type"] == "channels" for c in channels(a)]})
+        if u.path == "/api/files":
+            a = next((a for a in apps() if a["type"] == "files" and str(a["id"]) == q.get("app")), None)
+            if a: return self.reply(200, files(a, q.get("path")))
+        if u.path == "/api/youtube" and q.get("view") in ("home", "search", "channel", "feed"):
+            v = q["view"]
+            return self.reply(200, youtube(v, *([clean(q["q"], 100)] if v == "search" else [clean(q["id"], 40), clean(q.get("name"))] if v == "channel" else [])))
+        self.reply(404, {"error": "Not found"})
+
+    def post(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if self.path != "/api/do" or n > 8192 or not self.headers.get("Content-Type", "").startswith("application/json"):
+            self.close_connection = True; return self.reply(400, {"error": "Not understood"})
+        act(json.loads(self.rfile.read(n))); self.reply(200, {"ok": True})
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    def handle_error(self, request, client): pass  # a phone that left in the middle of an answer
+
+if __name__ == "__main__":
+    if os.environ.get("LISTEN_FDS") == "1":
+        srv = Server(("", 0), Handler, bind_and_activate=False); srv.socket.close(); srv.socket = socket.socket(fileno=3)
+    else: srv = Server(("127.0.0.1", int(os.environ.get("BINA_PORT", "8099"))), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    while time.monotonic() - last_used < IDLE: time.sleep(min(10, IDLE))

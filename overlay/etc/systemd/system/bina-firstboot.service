@@ -1,0 +1,13 @@
+[Unit]
+Description=First boot: use the whole SD card, create SSH keys
+After=bina-tv.service
+ConditionPathExists=!/var/lib/bina-tv/firstboot-done
+
+[Service]
+Type=oneshot
+Nice=15
+IOSchedulingClass=idle
+ExecStart=/usr/local/sbin/bina-firstboot
+
+[Install]
+WantedBy=multi-user.target

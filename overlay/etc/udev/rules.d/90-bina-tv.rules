@@ -1,0 +1,6 @@
+# USB drives: mount read-only under /media, so pulling the plug is always safe
+ACTION=="add", SUBSYSTEM=="block", SUBSYSTEMS=="usb", ENV{ID_FS_USAGE}=="filesystem", RUN+="/usr/local/sbin/bina-usb %k"
+# TV remote over HDMI-CEC
+ACTION=="add", SUBSYSTEM=="cec", KERNEL=="cec0", TAG+="systemd", ENV{SYSTEMD_WANTS}+="bina-cec.service"
+# The phone remote types into web pages through a virtual keyboard
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"

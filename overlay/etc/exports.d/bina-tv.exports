@@ -1,0 +1,1 @@
+/media/Share 10.0.0.0/8(rw,all_squash,anonuid=1990,anongid=1990,no_subtree_check,async,insecure) 172.16.0.0/12(rw,all_squash,anonuid=1990,anongid=1990,no_subtree_check,async,insecure) 192.168.0.0/16(rw,all_squash,anonuid=1990,anongid=1990,no_subtree_check,async,insecure)

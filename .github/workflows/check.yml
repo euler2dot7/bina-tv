@@ -1,0 +1,31 @@
+name: Check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: No private files
+        run: |
+          ! git ls-files | grep -E '(^|/)config\.env$|\.img$|authorized_keys|home-wifi\.nmconnection'
+      - name: Shell scripts
+        run: |
+          mapfile -t f < <(ls build.sh lib/*.sh stages/*.sh test/*.sh test/www/*.sh; grep -rlE '^#!/bin/(ba)?sh' overlay)
+          for s in "${f[@]}"; do bash -n "$s"; done
+          shellcheck --severity=error --shell=bash "${f[@]}"
+      - name: Python, JavaScript and JSON
+        run: |
+          for s in test/run-vm.py overlay/usr/local/bin/bina-remote overlay/usr/local/bin/bina-yt; do python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$s"; done
+          for s in overlay/usr/share/bina-tv/tv-web/*.js; do node --check "$s"; done
+          for s in $(git ls-files '*.json'); do python3 -m json.tool "$s" > /dev/null; done
+      - name: Launcher compiles
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libsdl2-dev libsdl2-ttf-dev
+          gcc -O2 -Wall -o /tmp/bina-tv launcher/bina-tv.c $(pkg-config --cflags --libs sdl2 SDL2_ttf) -lm
+      - name: Links in the documentation
+        run: |
+          for d in README.md docs/*.md; do
+            grep -oE '\]\([^)#]+' "$d" | cut -c3- | grep -vE '^https?:' | while read -r l; do [ -e "$(dirname "$d")/$l" ] || { echo "$d: broken link $l"; exit 1; }; done
+          done

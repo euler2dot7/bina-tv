@@ -1,0 +1,12 @@
+# secrets
+config.env
+*.nmconnection
+!overlay/etc/NetworkManager/system-connections/ethernet-share.nmconnection
+authorized_keys
+# contains your WiFi and SSH passwords
+*.img
+*.img.sha256
+# downloads and build output
+/build/
+/download/
+__pycache__/

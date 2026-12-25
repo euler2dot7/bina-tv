@@ -1,0 +1,43 @@
+{
+ "manifest_version": 3,
+ "name": "Bina TV web helpers",
+ "version": "1.1",
+ "description": "YouTube without ads, and only in formats a Pi 3 can decode. RaiPlay without tracking consent.",
+ "content_scripts": [
+  {
+   "matches": [
+    "*://*.youtube.com/*"
+   ],
+   "js": [
+    "h264.js",
+    "yt-noads.js"
+   ],
+   "run_at": "document_start",
+   "world": "MAIN",
+   "all_frames": true
+  },
+  {
+   "matches": [
+    "https://www.raiplay.it/*"
+   ],
+   "js": [
+    "raiplay.js"
+   ],
+   "run_at": "document_idle",
+   "world": "MAIN"
+  },
+  {
+   "matches": [
+    "http://*/*",
+    "https://*/*"
+   ],
+   "exclude_matches": [
+    "*://*.youtube.com/tv*"
+   ],
+   "js": [
+    "tvkeys.js"
+   ],
+   "run_at": "document_start"
+  }
+ ]
+}

@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the ad blocklist and the YouTube stream finder
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+Nice=15
+ExecStart=-/usr/local/sbin/bina-update lists
+ExecStart=/usr/local/sbin/bina-update youtube

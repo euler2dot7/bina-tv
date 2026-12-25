@@ -1,0 +1,8 @@
+#!/bin/sh
+# Register as a player on the HDMI bus and translate TV remote buttons to normal keys.
+cec-ctl -d /dev/cec0 --playback --osd-name "Bina TV" >/dev/null || exit 1
+for rc in /sys/class/rc/rc*; do
+    grep -q 'cec' "$rc/protocols" 2>/dev/null && ir-keytable -s "${rc##*/}" -c -w /etc/bina-tv/cec.toml
+done
+cec-ctl -d /dev/cec0 --to 0 --image-view-on >/dev/null
+exit 0

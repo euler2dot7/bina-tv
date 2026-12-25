@@ -1,0 +1,10 @@
+<!doctype html><meta charset=utf-8><body style="background:#123;color:#fff;font:44px sans-serif;padding:60px"><h1>Browser test</h1><input id=i autofocus style='font:inherit'><div id=o></div>
+<script>
+const say = t => { const d = document.createElement('div'); d.textContent = t; o.append(d); fetch('/said?' + encodeURIComponent(t)); };
+say(navigator.userAgent.match(/Chrome\S+/)[0]);
+for (const [n, t] of [['H.264', 'video/mp4; codecs="avc1.4d401f"'], ['AAC', 'audio/mp4; codecs="mp4a.40.2"']]) say(n + ': ' + MediaSource.isTypeSupported(t));
+const load = (n, u) => { const s = document.createElement('script'); s.src = u; s.onload = () => say(n + ': loaded'); s.onerror = () => say(n + ': blocked'); document.head.append(s); };
+load('normal script', '/ok.js');
+setTimeout(() => load('ad script', 'http://ad.doubleclick.net:8080/ok.js'), 6000);
+let w; i.oninput = () => { clearTimeout(w); w = setTimeout(() => say('typed: ' + i.value), 2500); };
+</script>

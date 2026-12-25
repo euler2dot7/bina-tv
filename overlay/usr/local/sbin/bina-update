@@ -1,0 +1,66 @@
+#!/bin/bash
+# usage: bina-update lists     refresh the ad and tracker blocklist (runs daily)
+#        bina-update youtube   refresh yt-dlp, which finds the YouTube streams (runs daily)
+#        bina-update browser   install the newest ungoogled-chromium and uBlock Origin Lite
+set -euo pipefail
+work=$(mktemp -d -p "${BINA_TMP:-/var/tmp}"); trap 'rm -rf "$work"' EXIT
+
+fetch() {  # fetch <github repo> <asset name ending>: download the latest asset and check its SHA-256
+    local name url sum
+    read -r name url sum < <(curl -fsS -A curl --retry 8 --retry-all-errors "https://api.github.com/repos/$1/releases/latest" | python3 -c '
+import json, sys
+for a in json.load(sys.stdin)["assets"]:
+    if a["name"].endswith(sys.argv[1]): print(a["name"], a["browser_download_url"], a["digest"].removeprefix("sha256:")); break' "$2")
+    [ -n "$sum" ]
+    if [ -f "${BINA_CACHE:-/nonexistent}/$name" ]; then cp "$BINA_CACHE/$name" "$work/dl"; else curl -fsSL -A curl --retry 8 --retry-all-errors -o "$work/dl" "$url"; fi
+    echo "$sum  $work/dl" | sha256sum -c --quiet
+    echo "$name"
+}
+swap() { rm -rf "$2.old"; [ ! -e "$2" ] || mv "$2" "$2.old"; mv "$1" "$2"; rm -rf "$2.old"; }
+lang=$(cat /etc/bina-tv/language 2>/dev/null || echo en)   # set by WEB_LANGUAGE in config.env
+prune() { find "$1/locales" -type f ! -name 'en-US*' ! -name "$lang*" -delete 2>/dev/null || true; }  # 170 MB of translations
+
+ublock() {  # ublock <folder>: keep the rule lists that are on by default plus the one for our language, and let the browser compile them
+    python3 - "$1" "$lang" <<'P'
+import json, sys
+root = sys.argv[1]; mf, df = root + "/manifest.json", root + "/rulesets/ruleset-details.json"
+m, d = json.load(open(mf)), json.load(open(df)); r = m["declarative_net_request"]["rule_resources"]
+keep = {x["id"] for x in r if x["enabled"]} | {x["id"] for x in d if sys.argv[2] in str(x.get("lang", "")).split()}
+m["declarative_net_request"]["rule_resources"] = [x for x in r if x["id"] in keep]
+assert len(keep) > 3
+json.dump(m, open(mf, "w")); json.dump([x for x in d if x["id"] in keep], open(df, "w"))
+P
+    # the browser writes the compiled rules to _metadata at every start; if it cannot, uBlock does not load at all
+    if id tv >/dev/null 2>&1; then install -d -o tv -g tv -m 755 "$1/_metadata"; fi
+}
+
+case ${1:-} in
+prune) prune /opt/ungoogled-chromium; ublock /opt/ublock-lite ;;
+lists)
+    curl -fsSL -A curl --retry 8 --retry-all-errors -o "$work/new" https://raw.githubusercontent.com/hagezi/dns-blocklists/main/dnsmasq/multi.txt
+    # accept only plain "block this domain" lines, so a bad list can never redirect traffic
+    grep -E '^local=/[A-Za-z0-9._-]+/$' "$work/new" > "$work/list"
+    [ "$(wc -l < "$work/list")" -gt 20000 ]
+    dnsmasq --test --conf-file="$work/list" 2>/dev/null
+    install -D -m 644 "$work/list" /var/lib/bina-tv/adblock.conf.new; mv /var/lib/bina-tv/adblock.conf.new /var/lib/bina-tv/adblock.conf
+    echo "blocklist: $(wc -l < "$work/list") domains"
+    if [ -d /run/systemd/system ]; then nmcli general reload dns-full; fi ;;
+youtube)
+    latest=$(curl -fsS -A curl --retry 8 --retry-all-errors https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest | python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])')
+    if [ "$latest" = "$(cat /opt/yt-dlp/VERSION 2>/dev/null)" ]; then echo "yt-dlp $latest is current"; exit 0; fi
+    fetch yt-dlp/yt-dlp yt-dlp
+    mkdir "$work/y"; python3 -m zipfile -e "$work/dl" "$work/y"; echo "$latest" > "$work/y/VERSION"
+    printf '#!/bin/sh\nexec python3 /opt/yt-dlp "$@"\n' > "$work/y/yt-dlp"; chmod 755 "$work/y/yt-dlp"
+    python3 -m compileall -q -j 2 -s "$work/y" -p /opt/yt-dlp "$work/y" || true   # start fast on a slow CPU
+    python3 "$work/y" --version; chmod -R go-w,a+rX "$work/y"; swap "$work/y" /opt/yt-dlp ;;
+browser)
+    fetch ungoogled-software/ungoogled-chromium-portablelinux arm64_linux.tar.xz
+    mkdir "$work/c"; tar xJf "$work/dl" -C "$work/c" --strip-components=1 --no-same-owner; test -x "$work/c/chrome"; rm -f "$work/c/chromedriver" "$work/c/libvk_swiftshader.so" "$work/c/vk_swiftshader_icd.json"
+    prune "$work/c"; chmod -R go-w,a+rX "$work/c"; swap "$work/c" /opt/ungoogled-chromium
+    fetch uBlockOrigin/uBOL-home chromium.zip
+    mkdir "$work/u"; python3 -m zipfile -e "$work/dl" "$work/u"; m=$(find "$work/u" -maxdepth 2 -name manifest.json | head -1); test -n "$m"
+    chmod -R go-w,a+rX "$work/u"
+    ublock "$(dirname "$m")"
+    swap "$(dirname "$m")" /opt/ublock-lite ;;
+*) sed -n '2,4p' "$0"; exit 2 ;;
+esac

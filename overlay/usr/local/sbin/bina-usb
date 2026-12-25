@@ -1,0 +1,5 @@
+#!/bin/sh
+# usage: bina-usb sda1
+name=$(lsblk -no LABEL "/dev/$1" | tr -cd 'A-Za-z0-9 ._-' | sed 's/^[ .]*//;s/ *$//')
+[ -n "$name" ] && [ ! -e "/media/$name" ] || name="USB $1"
+exec systemd-mount --no-block --collect -o ro,nosuid,nodev,noexec "/dev/$1" "/media/$name"

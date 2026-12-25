@@ -1,0 +1,19 @@
+[connection]
+id=ethernet-share
+uuid=08c04031-6901-4f89-887c-27af1e41e992
+type=ethernet
+autoconnect=true
+autoconnect-priority=100
+autoconnect-retries=0
+
+[match]
+interface-name=eth*;en*;
+
+[ipv4]
+# "shared" = DHCP server + DNS + NAT towards WiFi
+method=shared
+address1=10.42.0.1/24
+never-default=true
+
+[ipv6]
+method=disabled

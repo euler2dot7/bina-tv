@@ -1,0 +1,6 @@
+[Unit]
+Description=TV remote over HDMI-CEC
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/bina-cec

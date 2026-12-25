@@ -1,0 +1,17 @@
+[Unit]
+Description=Web remote for phones and laptops
+Requires=bina-remote.socket
+
+[Service]
+User=tv
+ExecStart=/usr/bin/python3 -I /usr/local/bin/bina-remote
+StandardOutput=journal
+Nice=5
+MemoryMax=128M
+OOMScoreAdjust=300
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=

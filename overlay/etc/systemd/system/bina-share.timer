@@ -1,0 +1,9 @@
+[Unit]
+Description=Start file sharing once the TV screen is up, so it does not slow down booting
+
+[Timer]
+OnBootSec=25s
+Unit=bina-share.target
+
+[Install]
+WantedBy=timers.target

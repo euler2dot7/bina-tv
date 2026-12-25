@@ -1,0 +1,8 @@
+#!/bin/sh
+# One line for the launcher: WiFi state number, reason number, name of our network, its signal (empty when it is not in range)
+want=$(nmcli -e no -g 802-11-wireless.ssid connection show home-wifi 2>/dev/null)
+dev=$(nmcli -t -f DEVICE,TYPE device 2>/dev/null | sed -n 's/:wifi$//p' | head -1)
+[ -n "$dev" ] || { printf '0\t0\t%s\t\n' "$want"; exit; }
+st=$(nmcli -g GENERAL.STATE device show "$dev" 2>/dev/null); why=$(nmcli -g GENERAL.REASON device show "$dev" 2>/dev/null)
+sig=$(nmcli -e no -t -f SIGNAL,SSID device wifi list ifname "$dev" --rescan no 2>/dev/null | W=$want awk '{i=index($0,":"); if (substr($0,i+1)==ENVIRON["W"] && $0+0>m) m=$0+0} END{if (m) print m}')
+printf '%s\t%s\t%s\t%s\n' "${st%% *}" "${why%% *}" "$want" "$sig"

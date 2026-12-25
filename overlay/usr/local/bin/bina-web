@@ -1,0 +1,12 @@
+#!/bin/sh
+# One fullscreen ungoogled-chromium window with ad blocking, tuned for 1 GB of RAM.
+url=$1; set --
+case $url in
+*youtube.com/tv*) set -- --user-agent="Mozilla/5.0 (SMART-TV; LINUX; Tizen 5.0) AppleWebKit/537.36 (KHTML, like Gecko) Version/5.0 TV Safari/537.36" ;;
+esac
+export WLR_LIBINPUT_NO_DEVICES=1 XCURSOR_SIZE=32
+exec cage -d -- /opt/ungoogled-chromium/chrome --ozone-platform=wayland --kiosk --no-first-run --no-default-browser-check \
+  --noerrdialogs --user-data-dir="$HOME/.config/bina-web" --disk-cache-size=67108864 --password-store=basic \
+  --enable-low-end-device-mode --renderer-process-limit=3 --autoplay-policy=no-user-gesture-required \
+  --disable-sync --disable-background-networking --disable-component-update --disable-breakpad --disable-domain-reliability --no-pings \
+  --load-extension=/opt/ublock-lite,/usr/share/bina-tv/tv-web "$@" "$url"

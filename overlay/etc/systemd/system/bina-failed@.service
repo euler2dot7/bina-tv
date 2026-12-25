@@ -1,0 +1,8 @@
+[Unit]
+Description=Note for the TV screen that %i failed
+OnFailure=
+DefaultDependencies=no
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo "$${1%%.service}" >> /run/bina-failed' sh %i

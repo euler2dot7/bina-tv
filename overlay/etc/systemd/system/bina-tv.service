@@ -1,0 +1,26 @@
+[Unit]
+Description=Bina TV launcher
+DefaultDependencies=no
+# Start as early as possible: only the disk and the boot partition (settings) are needed; the launcher itself waits for the display
+RequiresMountsFor=/boot/firmware
+After=systemd-remount-fs.service systemd-tmpfiles-setup-dev.service
+Conflicts=getty@tty1.service shutdown.target
+Before=shutdown.target
+StartLimitIntervalSec=0
+
+[Service]
+User=tv
+TTYPath=/dev/tty1
+StandardInput=tty-force
+StandardOutput=journal
+StandardError=journal
+RuntimeDirectory=bina-tv
+RuntimeDirectoryMode=0700
+Environment=PATH=/usr/local/bin:/usr/bin:/bin SDL_VIDEODRIVER=kmsdrm XDG_RUNTIME_DIR=/run/bina-tv LIBSEAT_BACKEND=seatd BINA_POWER=1
+ExecStart=/usr/local/bin/bina-tv
+Restart=always
+RestartSec=1
+OOMScoreAdjust=-500
+
+[Install]
+WantedBy=graphical.target

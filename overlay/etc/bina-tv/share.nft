@@ -1,0 +1,15 @@
+# Internet sharing from WiFi to the Ethernet port. Loaded before NetworkManager starts, because its own
+# attempt gives up after one second, which is too short while the kernel modules load for the first time.
+table ip bina_share
+flush table ip bina_share
+table ip bina_share {
+    chain postrouting {
+        type nat hook postrouting priority srcnat;
+        ip saddr 10.42.0.0/24 ip daddr != 10.42.0.0/24 masquerade
+    }
+    chain forward {
+        type filter hook forward priority filter;
+        ip daddr 10.42.0.0/24 ct state established,related accept
+        ip daddr 10.42.0.0/24 ip saddr != 10.42.0.0/24 drop
+    }
+}

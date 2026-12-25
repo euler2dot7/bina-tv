@@ -1,0 +1,133 @@
+#!/usr/bin/python3
+"""YouTube without Google's app: no account, no ads, no player scripts. Talks to the launcher over stdin/stdout.
+
+in:   home | search<TAB>text | channel<TAB>id<TAB>name | save<TAB>id<TAB>name | forget<TAB>id | feed | play<TAB>video id
+out:  T title / I kind label sub arg channel-id channel-name (one per row) / E end
+      P video-url audio-url title / X error message        (fields separated by tabs)
+"""
+import json, os, re, sys, threading, urllib.request
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+
+DATA = os.environ.get("BINA_DATA") or os.path.expanduser("~/.config/bina-tv")
+YTDLP = os.environ.get("BINA_YTDLP", "/opt/yt-dlp")
+CLIENT = {"client": {"clientName": "WEB", "clientVersion": "2.20251201.00.00", "hl": "it", "gl": "IT"}}
+FORMAT = ("bv*[height<=720][vcodec^=avc1][fps<=30]+ba[ext=m4a]/bv*[height<=480][vcodec^=avc1]+ba[ext=m4a]"
+          "/b[height<=720][vcodec^=avc1]/b[height<=720]/b")
+
+def out(*fields):
+    print("\t".join(re.sub(r"[\t\r\n]+", " ", str(f or "")) for f in fields), flush=True)
+
+def load(name):
+    try:
+        with open(f"{DATA}/{name}", encoding="utf-8") as f: return [l.rstrip("\n").split("\t") for l in f if l.strip()]
+    except OSError: return []
+
+def store(name, rows):
+    os.makedirs(DATA, exist_ok=True)
+    with open(f"{DATA}/{name}.new", "w", encoding="utf-8") as f: f.writelines("\t".join(r) + "\n" for r in rows)
+    os.replace(f"{DATA}/{name}.new", f"{DATA}/{name}")
+
+def post(endpoint, **body):
+    req = urllib.request.Request(f"https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false",
+                                 json.dumps({"context": CLIENT, **body}).encode(), {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as r: return json.load(r)
+
+def find(o, *keys):
+    """Every value stored under one of the keys, in page order."""
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if k in keys: yield k, v
+            else: yield from find(v, *keys)
+    elif isinstance(o, list):
+        for v in o: yield from find(v, *keys)
+
+def text(o):
+    if not isinstance(o, dict): return o or ""
+    return o.get("simpleText") or o.get("content") or "".join(r.get("text", "") for r in o.get("runs", []))
+
+def videos(page, channel=("", "")):
+    seen = set()
+    for kind, v in find(page, "videoRenderer", "lockupViewModel", "channelRenderer"):
+        if kind == "channelRenderer":
+            out("I", "channel", text(v.get("title")), "Channel", v.get("channelId"), v.get("channelId"), text(v.get("title")))
+            continue
+        if kind == "videoRenderer":
+            vid, title, length = v.get("videoId"), text(v.get("title")), text(v.get("lengthText"))
+            cid, cname = next((b for _, b in find(v.get("ownerText"), "browseId")), channel[0]), text(v.get("ownerText")) or channel[1]
+            info = [cname, length or "live"]
+        else:
+            if v.get("contentType") != "LOCKUP_CONTENT_TYPE_VIDEO": continue
+            vid, title = v.get("contentId"), text(next((t for _, t in find(v.get("metadata"), "title")), ""))
+            length = next((b["text"] for _, b in find(v.get("contentImage"), "thumbnailBadgeViewModel") if b.get("text")), "")
+            cid, cname = channel
+            parts = [text(p.get("text")) for _, ps in find(v.get("metadata"), "metadataParts") for p in ps]
+            info = [parts[-1] if parts else "", length]
+        if vid and vid not in seen:
+            seen.add(vid); out("I", "video", title, "  ·  ".join(filter(None, info)), vid, cid, cname)
+
+def home():
+    out("T", "YouTube"); out("I", "keyboard", "Search", "")
+    chans = load("channels.tsv")
+    if chans: out("I", "command", "New from my channels", f"{len(chans)} saved", "feed")
+    for (q,) in (r[:1] for r in load("searches.tsv")): out("I", "command", q, "Recent search", f"search\t{q}".replace("\t", "\x1f"))
+    for c in chans: out("I", "channel", c[1], "Channel", c[0], c[0], c[1])
+
+def search(q):
+    q = q.strip(); store("searches.tsv", ([[q]] + [r for r in load("searches.tsv") if r[0].lower() != q.lower()])[:6])
+    out("T", q); videos(post("search", query=q).get("contents"))
+
+def channel(cid, name):
+    out("T", name); saved = any(c[0] == cid for c in load("channels.tsv"))
+    out("I", "command", "Remove from my channels" if saved else "Add to my channels", "",
+        f"forget\x1f{cid}" if saved else f"save\x1f{cid}\x1f{name}")
+    videos(post("browse", browseId=cid, params="EgZ2aWRlb3PyBgQKAjoA").get("contents"), (cid, name))
+
+def feed():
+    out("T", "New from my channels"); ns = {"a": "http://www.w3.org/2005/Atom", "y": "http://www.youtube.com/xml/schemas/2015"}
+    def one(c):
+        try:
+            with urllib.request.urlopen(f"https://www.youtube.com/feeds/videos.xml?channel_id={c[0]}", timeout=15) as r: root = ET.parse(r)
+            return [(e.findtext("a:published", "", ns), e.findtext("a:title", "", ns), e.findtext("y:videoId", "", ns), c) for e in root.iterfind("a:entry", ns)]
+        except (OSError, ET.ParseError): return []
+    with ThreadPoolExecutor(6) as pool: rows = [r for rs in pool.map(one, load("channels.tsv")) for r in rs]
+    for when, title, vid, c in sorted(rows, reverse=True)[:60]: out("I", "video", title, f"{c[1]}  ·  {when[8:10]}/{when[5:7]}", vid, c[0], c[1])
+
+_dl, _ready = None, threading.Lock()
+def ytdl():
+    """Loading yt-dlp is the slow part on a Pi 3, so it happens in the background while the user is choosing."""
+    global _dl
+    with _ready:
+        if _dl is None:
+            sys.path.insert(0, YTDLP); import yt_dlp
+            class Quiet:
+                debug = info = warning = lambda self, m: None
+                def error(self, m): print(m, file=sys.stderr)
+            _dl = yt_dlp.YoutubeDL({"format": FORMAT, "quiet": True, "noplaylist": True, "cachedir": False, "socket_timeout": 20, "logger": Quiet()})
+    return _dl
+
+def play(vid):
+    info = ytdl().extract_info(f"https://www.youtube.com/watch?v={vid}", download=False)
+    parts = info.get("requested_formats") or [info]
+    out("P", parts[0]["url"], parts[1]["url"] if len(parts) > 1 else "", info.get("title"))
+
+def main():
+    threading.Thread(target=lambda: ytdl(), daemon=True).start()
+    for line in sys.stdin:
+        cmd, *a = line.rstrip("\n").replace("\x1f", "\t").split("\t")
+        try:
+            if cmd == "home": home()
+            elif cmd == "search": search(a[0])
+            elif cmd == "channel": channel(a[0], a[1])
+            elif cmd == "save": store("channels.tsv", [c for c in load("channels.tsv") if c[0] != a[0]] + [[a[0], a[1]]]); channel(a[0], a[1])
+            elif cmd == "forget":
+                name = next((c[1] for c in load("channels.tsv") if c[0] == a[0]), ""); store("channels.tsv", [c for c in load("channels.tsv") if c[0] != a[0]]); channel(a[0], name)
+            elif cmd == "feed": feed()
+            elif cmd == "play": play(a[0]); continue
+            out("E")
+        except Exception as e:
+            print(f"{cmd}: {e!r}", file=sys.stderr)
+            msg = str(e).split("ERROR: ")[-1].split(": ", 1)[-1] if cmd == "play" else "YouTube did not answer. Check the network."
+            out("X", msg[:140])
+
+if __name__ == "__main__": main()

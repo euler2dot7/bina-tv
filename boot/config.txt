@@ -1,0 +1,22 @@
+# Bina TV on Raspberry Pi 3. Options: http://rptl.io/configtxt
+arm_64bit=1
+arm_boost=1
+# Boot fast: no rainbow screen, no wait, no initramfs, no camera or panel probing
+disable_splash=1
+boot_delay=0
+force_eeprom_read=0
+ignore_lcd=1
+initial_turbo=30
+auto_initramfs=0
+camera_auto_detect=0
+display_auto_detect=0
+# Graphics, HDMI sound and HDMI-CEC
+dtoverlay=vc4-kms-v3d
+max_framebuffers=2
+disable_fw_kms_setup=1
+disable_overscan=1
+hdmi_force_hotplug=1
+# Headphone jack off, so HDMI is the only (default) sound output
+dtparam=audio=off
+# Remove this line to use Bluetooth
+dtoverlay=disable-bt
