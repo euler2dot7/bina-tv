@@ -177,7 +177,7 @@ dialog p { margin: .75rem 0; }
 
     <section class="card" id="typing" aria-label="Type on the TV" hidden>
       <form id="f-type">
-        <div><label for="type">Type on the TV</label><input type="text" id="type" autocomplete="off" autocapitalize="off" enterkeyhint="send"></div>
+        <div><label for="type">Type on the TV</label><input type="text" id="type" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send"></div>
         <button class="main">Send</button>
       </form>
     </section>
@@ -263,7 +263,7 @@ const put = (sel, text) => { const e = $(sel); if (e.textContent !== text) e.tex
 function show(s) {
   state = s; const video = s.kind === 'video', web = s.kind === 'web', on = video || web;
   put('#now-label', on ? (s.paused ? 'Paused' : web ? 'Open on the TV' : s.live ? 'Live now' : 'Now playing') : s.busy ? 'Please wait' : 'On the TV');
-  put('#now-title', on ? s.playing : s.busy || s.message || (s.screen === 'home' ? 'Home screen' : s.screen === 'keyboard' ? 'Search YouTube' : s.title));
+  put('#now-title', on ? s.playing : s.busy || s.message || (s.screen === 'home' ? 'Home screen' : s.item ? s.title + ': ' + s.item : s.title));
   $('#transport').hidden = !on; put('#warning', s.warning ? 'Needs attention: ' + s.warning : ''); $('#warning').hidden = !s.warning;
   for (const b of $$('#transport .vod')) b.hidden = !video || s.live;
   for (const b of $$('#transport .live')) b.hidden = !video || !s.live;

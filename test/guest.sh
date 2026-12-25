@@ -23,11 +23,24 @@ wpa_key_mgmt=WPA-PSK SAE
 rsn_pairwise=CCMP
 ieee80211w=1
 wpa_passphrase=$WIFI_PASSWORD
+bssid=02:00:00:00:10:00
+bss=ap2
+bssid=02:00:00:00:10:01
+ssid=Second: WiFi \\ 2
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+wpa_passphrase= a"B;c\\s,#1 
+bss=ap3
+bssid=02:00:00:00:10:02
+ssid=Open WiFi
 X
+ip netns exec ap ip link set $apif address 02:00:00:00:10:00
 ip netns exec ap ip addr add 192.168.1.1/24 dev $apif
 ip netns exec ap ip link add inet0 type dummy; ip netns exec ap ip addr add 203.0.113.80/32 dev inet0; ip netns exec ap ip link set inet0 up
 ip netns exec ap hostapd -B /tmp/hostapd.conf >/tmp/hostapd.log 2>&1 && pass "router up" || { fail "router"; cat /tmp/hostapd.log; }
 ip netns exec ap dnsmasq --conf-file=/dev/null --interface=$apif --bind-interfaces --dhcp-range=192.168.1.50,192.168.1.99,1h --dhcp-option=6,192.168.1.1 --no-resolv --address=/#/203.0.113.80 --address=/#/2001:db8::80 --pid-file=/tmp/ap-dnsmasq.pid
+for i in 2 3; do ip netns exec ap ip addr add 192.168.$i.1/24 dev ap$i; ip netns exec ap dnsmasq --conf-file=/dev/null --port=0 --interface=ap$i --bind-interfaces --dhcp-range=192.168.$i.50,192.168.$i.99,1h --pid-file=/tmp/ap$i.pid; done
 mkdir -p /tmp/www; echo internet-ok > /tmp/www/index.html
 (cd /tmp/www; ip netns exec ap python3 -m http.server 80 --bind 203.0.113.80 >/dev/null 2>&1 &)
 
@@ -104,4 +117,42 @@ printf '[Service]\nExecStart=/bin/false\n' > /run/systemd/system/boom.service; s
 check "a failed service is named" grep boom /run/bina-failed
 check "TV recognises our network in the list" sh -c 'want=$(printf "%s" "$WIFI_SSID"); bina-netinfo | awk -F"\t" "{print \$3; print (\$4 > 0)}" | { read -r n; read -r s; echo "$n / $s"; [ "$n" = "$want" ] && [ "$s" = 1 ]; }'
 journalctl -u bina-tv -o cat | grep -E '^(WiFi|Internet):' | tail -12
+# --- the WiFi menu on the TV, used through the same commands as the phone remote
+cat > /tmp/menu.py <<'X'
+import os, socket, sys, time
+c = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); net, password = sys.argv[1], sys.argv[2]
+def do(m): c.sendto(m.encode(), "/run/bina-tv/control.sock"); time.sleep(.4)
+def st(): return dict(l.rstrip("\n").split("\t", 1) for l in open("/run/bina-tv/state") if "\t" in l)
+def until(ok, t, what):
+    for _ in range(t * 5):
+        s = st()
+        if ok(s): return s
+        time.sleep(.2)
+    raise SystemExit(f"{what}: {st()}")
+do("app\t6"); do("key\tok"); until(lambda s: s["screen"] == "list" and not s["busy"], 40, "no list")
+for _ in range(12):
+    if st()["item"] == net: break
+    do("key\tdown")
+else: raise SystemExit("not in the list")
+do("key\tok")
+if password:
+    s = until(lambda s: s["screen"] == "keyboard", 3, "no keyboard"); do("text\t" + password); assert password not in open("/run/bina-tv/state").read(); do("key\tok")
+s = until(lambda s: not s["busy"] and s["message"], 90, "no answer"); print(s["message"]); sys.exit(s["message"] != sys.argv[3])
+X
+N='Second: WiFi \ 2'; P=' a"B;c\s,#1 '; addr() { ip -4 -br addr | grep "^wl.*192.168.$1."; }; export -f addr
+check "TV menu: a wrong password is noticed" python3 /tmp/menu.py "$N" "not the one" "Could not join $N. Is the password right?"
+wait_for "TV menu: then back on the first WiFi" 60 bash -c 'addr 1'
+check "TV menu: nothing left of the failed try" sh -c '[ "$(nmcli -t -f TYPE connection show | grep -c wireless)" = 1 ] && [ "$(ls /etc/NetworkManager/system-connections | wc -l)" = 2 ]'
+check "TV menu: joins a new WiFi with its password" python3 /tmp/menu.py "$N" "$P" "Connected to $N"
+check "TV menu: address from the new WiFi" bash -c 'addr 2'
+check "TV names the new WiFi" sh -c "bina-netinfo | cut -f3 | grep -xF '$N'"
+systemctl restart NetworkManager; wait_for "after a restart, the WiFi used last comes back" 90 bash -c 'addr 2'
+check "TV menu: joins an open WiFi" python3 /tmp/menu.py "Open WiFi" "" "Connected to Open WiFi"
+check "TV menu: back to a saved WiFi without typing" python3 /tmp/menu.py "$WIFI_SSID" "" "Connected to $WIFI_SSID"
+wait_for "internet over the first WiFi again" 20 curl -sf -m 5 http://203.0.113.80/
+check "TV user cannot read WiFi passwords" sh -c '! runuser -u tv -- nmcli -s -g 802-11-wireless-security.psk connection show home-wifi | grep .'
+check "TV user cannot change the network" sh -c '! runuser -u tv -- nmcli connection delete home-wifi && nmcli connection show home-wifi'
+check "other users cannot open the WiFi menu's socket" sh -c '! runuser -u "$SSH_USER" -- python3 -c "import socket; socket.socket(socket.AF_UNIX).connect(\"/run/bina-wifi.sock\")"'
+check "no WiFi password in the logs" sh -c '! journalctl -o cat | grep -F "not the one"'
+journalctl -u 'bina-wifi@*' -o cat --no-pager | grep -v '^\(Started\|bina-wifi\)' | tail -5
 echo "TEST DONE"; sync

@@ -49,7 +49,7 @@ typedef enum { K_NONE, K_UP, K_DOWN, K_LEFT, K_RIGHT, K_OK, K_BACK, K_HOME, K_PL
 typedef enum { T_CHANNELS, T_FILES, T_WEB, T_NETWORK, T_POWER, T_YOUTUBE } AppType;
 typedef enum { S_HOME, S_LIST, S_NET, S_KEYS } Screen;
 typedef struct { char name[64], target[512]; AppType type; SDL_Color col; } App;
-enum { I_PLAY, I_DIR, I_SYSTEM, I_VIDEO, I_CHANNEL, I_COMMAND, I_KEYBOARD };  // what OK does on a list row
+enum { I_PLAY, I_DIR, I_SYSTEM, I_VIDEO, I_CHANNEL, I_COMMAND, I_KEYBOARD, I_WIFI };  // what OK does on a list row
 typedef struct { char label[256], sub[160], arg[1024], chan[64], chname[128]; int kind; } Item;
 typedef struct { char wifi[64], eth[64]; int clients; bool eth_link; } Net;
 
@@ -63,6 +63,8 @@ static struct { Item *items; int nitems, isel; char title[256]; } stack[8]; stat
 static pid_t yt_pid; static int yt_in = -1, yt_out = -1, yt_len, yt_skip, yt_waiting;  // yt_waiting: requests not answered yet
 static int ctl_fd = -1, kbd_fd = -1; static char pending[2100], now_title[300]; static const char *now_kind = ""; static bool now_live;
 static bool yt_push; static char yt_buf[16384], busy[300];
+static int wifi_fd = -1, wifi_len; static char wifi_buf[4096], join_name[64], join_id[70], join_sec[8]; static bool joining;  // the WiFi menu
+static bool password, shift_down; static int layer;  // the keyboard asks for a WiFi password; its layer: small, capitals, symbols
 static char query[100], typed; static int key_x, key_y; static bool typing;
 static char toast[256]; static Uint32 toast_until;
 static SDL_Window *win; static SDL_Renderer *ren;
@@ -392,8 +394,9 @@ static void draw_home(void) {
 }
 static void draw_list(void) {
     draw_header(list_title);
-    const int rowh = 92, top = 210, vis = 8, subw = list_type == T_YOUTUBE ? 560 : 330;
+    const int rowh = 92, top = 210, vis = 8, subw = list_type == T_YOUTUBE ? 560 : list_type == T_NETWORK ? 420 : 330;
     if (!nitems) {
+        if (list_type == T_NETWORK) return;  // still looking
         if (list_type == T_YOUTUBE) { if (!*busy) text(f_mid, "Nothing found", W / 2, 460, WHITE, 1, 0); return; }
         text(f_mid, list_type == T_CHANNELS ? "No channels yet" : "No videos here", W / 2, 460, WHITE, 1, 0);
         text(f_small, list_type == T_CHANNELS ? "Add them to tv/playlist.m3u on the SD card's boot partition."
@@ -411,21 +414,28 @@ static void draw_list(void) {
     SDL_RenderSetClipRect(ren, NULL);
     char b[48]; snprintf(b, sizeof b, "%d / %d", isel + 1, nitems); text(f_small, b, W - 110, 994, MUTED, 2, 0);
     if (list_type == T_YOUTUBE && items[isel].kind == I_VIDEO) text(f_small, "OK  play      \xE2\x86\x92  go to channel", 110, 994, MUTED, 0, 0);
+    if (list_type == T_NETWORK && items[isel].kind == I_WIFI) text(f_small, "OK  connect", 110, 994, MUTED, 0, 0);
 }
 static const char *const KEYS[4] = {"1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm-.&"};
-static const char *const BOTTOM[4] = {"Space", "Delete", "Clear", "Search"};
+static const char *const SYMBOLS[4] = {"!@#$%^&*()", "-_=+[]{}\\|", ";:'\",.<>/?", "`~&@#.-_!?"};
+static char key_at(int y, int x) { return !password ? KEYS[y][x] : layer == 2 ? SYMBOLS[y][x] : layer ? toupper((unsigned char)KEYS[y][x]) : KEYS[y][x]; }
+static int nbottom(void) { return password ? 5 : 4; }
+static const char *bottom(int x) {
+    static const char *const search[] = {"Space", "Delete", "Clear", "Search"}, *const pass[] = {"ABC", "#+=", "Space", "Delete", "Connect"};
+    return !password ? search[x] : x == layer - 1 ? "abc" : pass[x];
+}
 static void draw_keys(void) {
-    draw_header("Search YouTube");
+    char head[120]; snprintf(head, sizeof head, "Password for %s", join_name); draw_header(password ? head : "Search YouTube");
     char b[110]; snprintf(b, sizeof b, "%s_", query);
     rrect(290, 220, 1340, 96, 24, 0, (SDL_Color){24, 29, 43, 255}, 1); text(f_mid, b, 330, 246, WHITE, 0, 1260);
     SDL_Color off = {28, 34, 50, 255}, on = {52, 98, 220, 255};
     for (int y = 0; y < 4; y++) for (int x = 0; x < 10; x++) {
-        char k[2] = {KEYS[y][x], 0}; int px = 290 + x * 135, py = 360 + y * 108;
+        char k[2] = {key_at(y, x), 0}; int px = 290 + x * 135, py = 360 + y * 108;
         rrect(px, py, 125, 98, 18, 0, y == key_y && x == key_x ? on : off, 1); text(f_mid, k, px + 62, py + 26, WHITE, 1, 0);
     }
-    for (int x = 0; x < 4; x++) {
-        int px = 290 + x * 337; bool f = key_y == 4 && key_x == x;
-        rrect(px, 792, 329, 98, 18, 0, f ? on : off, 1); text(f_mid, BOTTOM[x], px + 164, 818, WHITE, 1, 0);
+    for (int n = nbottom(), x = 0; x < n; x++) {
+        int step = 1348 / n, px = 290 + x * step; bool f = key_y == 4 && key_x == x;
+        rrect(px, 792, step - 8, 98, 18, 0, f ? on : off, 1); text(f_mid, bottom(x), px + step / 2 - 4, 818, WHITE, 1, 0);
     }
 }
 static void draw_net(void) {
@@ -439,16 +449,18 @@ static void draw_net(void) {
     const bool warn[] = {health.wifi_bad, false, false, false, health.temp >= 80, health.power_bad, health.disk_bad, *health.failed != 0};
     for (int i = 0; i < 8; i++) {
         int y = 215 + i * 94;
-        rrect(110, y, 1700, 80, 18, 0, (SDL_Color){24, 29, 43, 255}, 1);
-        text(f_small, rows[i][0], 150, y + 20, MUTED, 0, 0);
+        rrect(110, y, 1700, 80, 18, 0, i ? (SDL_Color){24, 29, 43, 255} : (SDL_Color){52, 98, 220, 255}, 1);
+        text(f_small, rows[i][0], 150, y + 20, i ? MUTED : WHITE, 0, 0);
         text(f_mid, rows[i][1], 1770, y + 14, warn[i] ? (SDL_Color){255, 176, 32, 255} : WHITE, 2, 1250);
     }
+    text(f_small, "OK  choose a WiFi network", 110, 994, MUTED, 0, 0);
 }
 // What is on the screen, for the phone remote: one "name<TAB>value" per line, rewritten only when it changes.
 static void write_state(void) {
-    static char old[1600]; char b[1600]; static const char *const names[] = {"home", "list", "network", "keyboard"};
-    snprintf(b, sizeof b, "screen\t%s\ntitle\t%s\nkind\t%s\nplaying\t%s\nlive\t%d\nbusy\t%s\nmessage\t%s\nquery\t%s\nwarning\t%s\n", names[screen],
-             screen == S_HOME ? apps[sel].name : list_title, now_kind, now_title, now_live, busy, toast, query,
+    static char old[2000]; char b[2000], title[120]; const char *item = screen == S_LIST && nitems ? items[isel].label : ""; static const char *const names[] = {"home", "list", "network", "keyboard"};
+    snprintf(title, sizeof title, password ? "Password for %s" : "Search YouTube", join_name);  // never the password itself
+    snprintf(b, sizeof b, "screen\t%s\ntitle\t%s\nkind\t%s\nplaying\t%s\nlive\t%d\nbusy\t%s\nmessage\t%s\nitem\t%s\nwarning\t%s\n", names[screen],
+             screen == S_HOME ? apps[sel].name : screen == S_NET ? "Network" : screen == S_KEYS ? title : list_title, now_kind, now_title, now_live, busy, toast, item,
              health.power_bad ? "The power supply is too weak" : health.disk_bad ? "The memory card is full or damaged" : *health.failed ? health.failed : "");
     if (ctl_fd < 0 || !strcmp(b, old)) return;
     FILE *f = fopen(STATE ".new", "we"); if (!f) return;
@@ -551,11 +563,14 @@ static Key map_key(int c) {
     }
     return K_NONE;
 }
-static char typed_char(int c) {  // letters and digits from a real keyboard, or digits from the remote
-    static const char *const rows[] = {"1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"};
-    static const int first[] = {KEY_1, KEY_Q, KEY_A, KEY_Z};
-    for (int i = 0; i < 4; i++) if (c >= first[i] && c < first[i] + (int)strlen(rows[i])) return rows[i][c - first[i]];
-    return c == KEY_SPACE ? ' ' : c == KEY_BACKSPACE ? '\b' : 0;
+static const struct { const char *plain, *shift; int first; } US[] = {{"1234567890-=", "!@#$%^&*()_+", KEY_1}, {"qwertyuiop[]", "QWERTYUIOP{}", KEY_Q},
+    {"asdfghjkl;'`", "ASDFGHJKL:\"~", KEY_A}, {"\\zxcvbnm,./", "|ZXCVBNM<>?", KEY_BACKSLASH}, {" ", "", KEY_SPACE}, {"\b", "", KEY_BACKSPACE}};
+static char typed_char(int c) {  // from a real keyboard with the US layout, or digits from the remote
+    for (size_t i = 0; i < sizeof US / sizeof *US; i++) {
+        int n = c - US[i].first; if (n < 0 || n >= (int)strlen(US[i].plain)) continue;
+        return shift_down && *US[i].shift ? US[i].shift[n] : US[i].plain[n];
+    }
+    return 0;
 }
 static Uint32 back_since;  // time that Back went down, 0 when it is up
 static Key read_dev(int i) {
@@ -563,6 +578,7 @@ static Key read_dev(int i) {
     while ((n = read(devs[i].fd, &ev, sizeof ev)) == sizeof ev) {
         if (ev.type != EV_KEY) continue;
         Key k = map_key(ev.code);
+        if (ev.code == KEY_LEFTSHIFT || ev.code == KEY_RIGHTSHIFT) shift_down = ev.value;
         if (screen == S_KEYS && ev.value && (typed = typed_char(ev.code))) return K_CHAR;
         if (k == K_BACK) { if (ev.value == 1) back_since = SDL_GetTicks() | 1; else if (!ev.value) back_since = 0; }
         if (ev.value == 1 || (ev.value == 2 && k >= K_UP && k <= K_RIGHT)) if (k) return k;
@@ -610,11 +626,9 @@ static void kbd_tap(int code, bool shift) {
     if (shift) { kbd_event(EV_KEY, KEY_LEFTSHIFT, 0); kbd_event(EV_SYN, SYN_REPORT, 0); }
 }
 static void kbd_type(const char *s) {  // US layout, which is what the browser session uses
-    static const struct { const char *plain, *shift; int first; } rows[] = {{"1234567890-=", "!@#$%^&*()_+", KEY_1}, {"qwertyuiop[]", "QWERTYUIOP{}", KEY_Q},
-        {"asdfghjkl;'`", "ASDFGHJKL:\"~", KEY_A}, {"\\zxcvbnm,./", "|ZXCVBNM<>?", KEY_BACKSLASH}, {" ", "", KEY_SPACE}, {"\b", "", KEY_BACKSPACE}};
-    for (; *s; s++) for (size_t i = 0; i < sizeof rows / sizeof *rows; i++) {
-        const char *p = strchr(rows[i].plain, *s), *q = strchr(rows[i].shift, *s);
-        if (p) kbd_tap(rows[i].first + (p - rows[i].plain), false); else if (q) kbd_tap(rows[i].first + (q - rows[i].shift), true); else continue;
+    for (; *s; s++) for (size_t i = 0; i < sizeof US / sizeof *US; i++) {
+        const char *p = strchr(US[i].plain, *s), *q = strchr(US[i].shift, *s);
+        if (p) kbd_tap(US[i].first + (p - US[i].plain), false); else if (q) kbd_tap(US[i].first + (q - US[i].shift), true); else continue;
         usleep(4000); break;
     }
 }
@@ -639,7 +653,7 @@ static void read_net(void) {
 }
 static void read_wifi_details(void) {
     *ssid = *signal_txt = 0;
-    FILE *p = popen("nmcli -t -f IN-USE,SIGNAL,SSID device wifi list --rescan no 2>/dev/null", "r"); char l[256];
+    FILE *p = popen("nmcli -e no -t -f IN-USE,SIGNAL,SSID device wifi list --rescan no 2>/dev/null", "r"); char l[256];
     while (p && fgets(l, sizeof l, p)) if (*l == '*') {
         char *s = trim(l + 2), *c = strchr(s, ':');
         if (c) { *c = 0; snprintf(signal_txt, sizeof signal_txt, "%s%%", s); snprintf(ssid, sizeof ssid, "%s", c + 1); }
@@ -863,34 +877,98 @@ static void yt_read(void) {
     }
     if (yt_out >= 0) { say("bina-yt ended"); yt_stop(); show_toast("YouTube stopped, please try again"); screen = S_HOME; }
 }
+static void open_keys(bool pass) { screen = S_KEYS; password = pass; layer = 0; *query = 0; key_x = 0; key_y = 1; typing = false; dirty = true; }
 static void yt_ok(Item *it) {
     char w[300];
     switch (it->kind) {
     case I_VIDEO: snprintf(w, sizeof w, "Loading  %s", it->label); yt_send(false, w, "play\t%s", it->arg); break;
     case I_CHANNEL: yt_send(true, "Opening channel\xE2\x80\xA6", "channel\t%s\t%s", it->chan, it->chname); break;
-    case I_KEYBOARD: screen = S_KEYS; *query = 0; key_x = key_y = 0; key_y = 1; typing = false; break;
+    case I_KEYBOARD: open_keys(false); break;
     default: yt_send(strncmp(it->arg, "save", 4) && strncmp(it->arg, "forget", 6), "Loading\xE2\x80\xA6", "%s", it->arg);
     }
 }
-static void yt_type(Key k) {
+static void join_typed(void);
+static void keys_type(Key k) {
     size_t n = strlen(query); char c = 0; bool go = false;
     if (k == K_CHAR) { c = typed; typing = true; }
     else if (k == K_OK && typing) go = true;
-    else if (k == K_OK && key_y < 4) c = KEYS[key_y][key_x];
-    else if (k == K_OK) { if (key_x == 0) c = ' '; else if (key_x == 1) c = '\b'; else if (key_x == 2) *query = 0; else go = true; }
+    else if (k == K_OK && key_y < 4) c = key_at(key_y, key_x);
+    else if (k == K_OK && password) {
+        if (key_x < 2) layer = layer == key_x + 1 ? 0 : key_x + 1; else if (key_x == 2) c = ' '; else if (key_x == 3) c = '\b'; else go = true;
+    } else if (k == K_OK) { if (key_x == 0) c = ' '; else if (key_x == 1) c = '\b'; else if (key_x == 2) *query = 0; else go = true; }
     else {
         typing = false; int was = key_y;
         if (k == K_UP) key_y = (key_y + 4) % 5;
         if (k == K_DOWN) key_y = (key_y + 1) % 5;
-        if (was < 4 && key_y == 4) key_x = key_x * 4 / 10; else if (was == 4 && key_y < 4) key_x = key_x * 10 / 4 + 1;
-        int cols = key_y == 4 ? 4 : 10;
+        if (was < 4 && key_y == 4) key_x = key_x * nbottom() / 10; else if (was == 4 && key_y < 4) key_x = key_x * 10 / nbottom() + 1;
+        int cols = key_y == 4 ? nbottom() : 10;
         if (k == K_LEFT) key_x = (key_x + cols - 1) % cols;
         if (k == K_RIGHT) key_x = (key_x + 1) % cols;
         if (k == K_BACK) screen = S_LIST;
     }
     if (c == '\b') { if (n) query[n - 1] = 0; }
     else if (c && n < sizeof query - 1) { query[n] = c; query[n + 1] = 0; }
-    if (go && *trim(query)) { screen = S_LIST; yt_send(true, "Searching\xE2\x80\xA6", "search\t%s", trim(query)); }
+    if (go && password) join_typed();
+    else if (go && *trim(query)) { screen = S_LIST; yt_send(true, "Searching\xE2\x80\xA6", "search\t%s", trim(query)); }
+}
+
+// ---------------------------------------------------------------- WiFi menu (bina-wifi does the work, as root, behind a socket)
+static void wifi_stop(void) { if (wifi_fd >= 0) close(wifi_fd); wifi_fd = -1; wifi_len = 0; *busy = joining = 0; }
+static void show_net(void) { wifi_stop(); read_net(); read_wifi_details(); check_health(); screen = S_NET; dirty = true; }
+static bool wifi_ask(const char *wait, const char *line) {
+    const char *path = getenv("BINA_WIFI_SOCK"); struct sockaddr_un a = {.sun_family = AF_UNIX};
+    snprintf(a.sun_path, sizeof a.sun_path, "%s", path ? path : "/run/bina-wifi.sock"); wifi_stop();
+    wifi_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (connect(wifi_fd, (struct sockaddr *)&a, sizeof a) || send(wifi_fd, line, strlen(line), MSG_NOSIGNAL) < 0) { wifi_stop(); show_toast("WiFi is not ready yet, please try again"); return false; }
+    fcntl(wifi_fd, F_SETFL, O_NONBLOCK); snprintf(busy, sizeof busy, "%s", wait); dirty = true; return true;
+}
+static void wifi_scan(void) { if (wifi_ask("Looking for networks\xE2\x80\xA6", "scan\n")) clear_list("Choose a WiFi network", T_NETWORK); }
+static void wifi_join(const char *pass) {
+    char w[100], l[260]; snprintf(w, sizeof w, "Joining %s\xE2\x80\xA6", join_name); snprintf(l, sizeof l, "join\t%s\t%s\t%s\n", join_id, join_sec, pass);
+    if (wifi_ask(w, l)) { joining = true; say("joining a WiFi network"); }
+    memset(l, 0, sizeof l);
+}
+static void join_typed(void) {
+    if (strlen(query) < 8 || (strlen(query) > 63 && (strlen(query) != 64 || strspn(query, "0123456789abcdefABCDEF") != 64))) show_toast("A WiFi password has 8 to 63 characters");
+    else wifi_join(query);
+}
+static void wifi_ok(Item *it) {
+    if (it->kind != I_WIFI) { wifi_scan(); return; }
+    if (!strcmp(it->chan, "other")) { show_toast("%s uses a kind of sign-in that Bina TV cannot do", it->label); return; }
+    if (!strcmp(it->chname, "active")) { show_toast("Already connected to %s", it->label); return; }
+    snprintf(join_name, sizeof join_name, "%s", it->label); snprintf(join_id, sizeof join_id, "%s", it->arg); snprintf(join_sec, sizeof join_sec, "%s", it->chan);
+    if (!strcmp(it->chan, "open") || *it->chname) wifi_join(""); else open_keys(true);
+}
+static void wifi_line(char *l) {
+    char *f[6]; for (int i = 0; i < 6; i++) { f[i] = l ? strsep(&l, "\t") : NULL; if (!f[i]) f[i] = ""; }
+    dirty = true;
+    if (*f[0] == 'N' && list_type == T_NETWORK) {
+        Item *it = add_item(); it->kind = I_WIFI; snprintf(it->label, sizeof it->label, "%s", f[5]); snprintf(it->arg, sizeof it->arg, "%s", f[1]);
+        snprintf(it->chan, sizeof it->chan, "%s", f[3]); snprintf(it->chname, sizeof it->chname, "%s", f[4]);
+        const char *s = !strcmp(f[4], "active") ? "Connected" : *f[4] ? "Saved" : !strcmp(f[3], "open") ? "No password" : !strcmp(f[3], "other") ? "Not supported" : "Password needed";
+        snprintf(it->sub, sizeof it->sub, "%s  \xC2\xB7  %s%%", s, f[2]);
+    } else if (*f[0] == 'E' && joining) { memset(query, 0, sizeof query); show_net(); show_toast("Connected to %s", join_name); say("joined"); }
+    else if (*f[0] == 'E') {
+        wifi_stop(); if (!nitems) show_toast("No WiFi network found");
+        Item *it = add_item(); it->kind = I_COMMAND; strcpy(it->label, "Look again");
+    } else if (*f[0] == 'X' && joining) {
+        bool pw = !strcmp(f[1], "password") && strcmp(join_sec, "open"); wifi_stop(); say("not joined: %s", f[1]);
+        if (pw && screen != S_KEYS) open_keys(true);  // the saved password is no longer right
+        if (pw) show_toast(strcmp(join_sec, "sae") ? "Could not join %s. Is the password right?" : "Could not join %s. Wrong password, or its WPA3 does not work on this board", join_name);
+        else show_toast(!strcmp(f[1], "range") ? "%s is not in range any more" : !strcmp(f[1], "address") ? "%s did not give an address" : "Could not join %s", join_name);
+    } else if (*f[0] == 'X') { show_net(); show_toast("Could not look for networks, please try again"); }
+}
+static void wifi_read(void) {
+    ssize_t n;
+    while (wifi_fd >= 0 && (n = read(wifi_fd, wifi_buf + wifi_len, sizeof wifi_buf - 1 - wifi_len)) != 0) {
+        if (n < 0) { if (errno == EAGAIN) return; break; }
+        wifi_len += n; wifi_buf[wifi_len] = 0;
+        for (char *e; wifi_fd >= 0 && (e = strchr(wifi_buf, '\n'));) {
+            char l[sizeof wifi_buf]; *e = 0; strcpy(l, wifi_buf); wifi_len -= e + 1 - wifi_buf; memmove(wifi_buf, e + 1, wifi_len + 1); wifi_line(l);
+        }
+        if (wifi_len == sizeof wifi_buf - 1) wifi_len = 0;
+    }
+    if (wifi_fd >= 0) { char l[] = "X\terror"; wifi_line(l); }  // it ended without an answer
 }
 
 static void play_selected(void) {
@@ -911,7 +989,7 @@ static void open_app(App *a) {
     case T_CHANNELS: load_channels(a->name, a->target); break;
     case T_FILES: snprintf(root_dir, sizeof root_dir, "%s", *a->target ? a->target : "/media"); load_dir(a->name, root_dir); break;
     case T_WEB: { char *argv[] = {"bina-web", a->target, NULL}; run_app(argv, false, false, a->name); break; }
-    case T_NETWORK: read_net(); read_wifi_details(); check_health(); screen = S_NET; break;
+    case T_NETWORK: show_net(); break;
     case T_POWER: load_power(); break;
     case T_YOUTUBE: clear_list(a->name, T_YOUTUBE); yt_send(false, "Loading\xE2\x80\xA6", "home"); break;
     }
@@ -935,8 +1013,14 @@ static void handle_key(Key k) {
         else if (k == K_OK) open_app(&apps[sel]);
         return;
     }
-    if (k == K_HOME) { if (yt_pid) yt_stop(); screen = S_HOME; return; }
-    if (screen == S_KEYS) { yt_type(k); return; }
+    if (k == K_HOME) { if (yt_pid) yt_stop(); wifi_stop(); screen = S_HOME; return; }
+    if (wifi_fd >= 0 && k != K_BACK) return;  // looking or joining; Back leaves
+    if (screen == S_KEYS) { if (wifi_fd >= 0) wifi_stop(); keys_type(k); return; }
+    if (screen == S_NET && k == K_OK) { wifi_scan(); return; }
+    if (screen == S_LIST && list_type == T_NETWORK) {
+        if (k == K_BACK) { show_net(); return; }
+        if (nitems && k == K_OK) { wifi_ok(&items[isel]); return; }
+    }
     if (screen == S_LIST && list_type == T_YOUTUBE) {
         if (*busy) { if (k == K_BACK) { yt_skip = yt_waiting; *busy = 0; if (!nitems) yt_back(); } return; }
         if (k == K_BACK) { yt_back(); return; }
@@ -974,14 +1058,14 @@ static void do_command(char *l) {
     dirty = true;
     if (!strcmp(f[0], "key")) { int code; Key k = key_named(f[1], &code); if (k) handle_key(k); return; }
     if (!strcmp(f[0], "text")) {
-        if (screen != S_KEYS) return;
+        if (screen != S_KEYS || wifi_fd >= 0) return;
         for (char *c = f[1]; *c; c++) { size_t n = strlen(query); if (*c == '\b') { if (n) query[n - 1] = 0; } else if (n < sizeof query - 1) { query[n] = *c; query[n + 1] = 0; } }
         typing = true; return;
     }
     if (!strcmp(f[0], "power")) { power(!strcmp(f[1], "poweroff") ? "Power off" : "Restart", f[1]); return; }
     int n = atoi(f[1]); bool web = !strncmp(f[1], "http://", 7) || !strncmp(f[1], "https://", 8);
     if (yt_pid) yt_stop();
-    screen = S_HOME;
+    wifi_stop(); screen = S_HOME;
     if (!strcmp(f[0], "app") && n >= 0 && n < napps) { sel = n; open_app(&apps[n]); }
     else if (!strcmp(f[0], "chan") && n >= 0 && n < napps && apps[n].type == T_CHANNELS) {
         sel = n; load_channels(apps[n].name, apps[n].target);
@@ -1053,13 +1137,14 @@ int main(void) {
             if (*toast && toast_until - SDL_GetTicks() < (Uint32)wait) wait = toast_until - SDL_GetTicks() + 1;
         }
         if (*pending) continue;
-        struct pollfd pf[MAXDEV + 5]; int n = ndevs;
+        struct pollfd pf[MAXDEV + 6]; int n = ndevs;
         for (int i = 0; i < n; i++) pf[i] = (struct pollfd){devs[i].fd, POLLIN, 0};
         pf[n] = (struct pollfd){ino_fd, POLLIN, 0}; pf[n + 1] = (struct pollfd){nl_fd, POLLIN, 0};
         pf[n + 2] = (struct pollfd){yt_out, POLLIN, 0};  // ignored while it is -1
         pf[n + 3] = (struct pollfd){ctl_fd, POLLIN, 0};
         pf[n + 4] = (struct pollfd){probe.fd, POLLIN, 0};
-        int r = poll(pf, n + 5, wait);
+        pf[n + 5] = (struct pollfd){wifi_fd, POLLIN, 0};
+        int r = poll(pf, n + 6, wait);
         if (r == 0 && !moving) {  // redraw only when the clock has changed
             static time_t shown; time_t m = clock_ok() ? time(NULL) / 60 : 0;
             if (m != shown) { shown = m; dirty = true; }
@@ -1067,6 +1152,7 @@ int main(void) {
         }
         if (r <= 0) continue;
         if (pf[n + 4].revents) probe_read();
+        if (pf[n + 5].revents) { wifi_read(); continue; }
         char b[8192];
         if (pf[n].revents) { while (read(ino_fd, b, sizeof b) > 0) {} scan_inputs(); }
         if (pf[n + 1].revents) { while (recv(nl_fd, b, sizeof b, 0) > 0) {} read_net(); }

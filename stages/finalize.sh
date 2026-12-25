@@ -47,7 +47,7 @@ systemctl mask systemd-binfmt.service proc-sys-fs-binfmt_misc.automount proc-sys
 systemctl mask getty@tty1.service systemd-rfkill.service systemd-rfkill.socket
 bina-update prune; test "$(stat -c %U /opt/ublock-lite/_metadata)" = tv   # without this folder uBlock does not load
 test -s /var/lib/bina-tv/adblock.conf -a -x /opt/ungoogled-chromium/chrome -a -f /opt/ublock-lite/manifest.json
-systemctl enable bina-tv.service bina-remote.socket bina-booted.service bina-lists.timer bina-firstboot.service ssh.socket NetworkManager
+systemctl enable bina-tv.service bina-remote.socket bina-wifi.socket bina-booted.service bina-lists.timer bina-firstboot.service ssh.socket NetworkManager
 # file sharing is started by bina-share.timer; NFS 4 needs no portmapper
 off fsidd smbd nmbd samba-ad-dc nfs-server nfs-blkmap nfs-client.target rpcbind.service rpcbind.socket
 systemctl mask rpcbind.service rpcbind.socket rpc-statd.service nfs-blkmap.service nmbd.service

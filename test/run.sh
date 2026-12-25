@@ -1,5 +1,5 @@
 #!/bin/bash
-# Boot copies of bina-tv.img in virtual machines and test them. Takes about 5 minutes; bina-tv.img itself is not touched.
+# Boot copies of bina-tv.img in virtual machines and test them. Takes about 8 minutes; bina-tv.img itself is not touched.
 #   net: a pretend home router on WiFi and a pretend PC on the cable      ui: presses keys and takes pictures of the TV screen
 #   pi3: the real Pi 3 kernel on an emulated Pi 3 (no graphics chip there, so it shows the text fallback)
 cd "$(dirname "$(realpath "$0")")/.."; export T=$PWD/build/vm PATH=$PATH:$PWD/build/tools/usr/bin; umask 077; mkdir -p "$T"
@@ -14,7 +14,7 @@ T = sys.argv[1]; time.sleep(3); s = socket.socket(socket.AF_UNIX); s.connect(T +
 def q(c, **k): f.write(json.dumps({"execute": c, "arguments": k}) + "\n"); f.flush(); f.readline()
 q('qmp_capabilities'); time.sleep(170); q('screendump', filename=T + '/pi3.png', format='png')
 P
-python3 test/run-vm.py "$T/net.qcow2" "$T/vmlinuz" "$T/initrd" "$T/net" 420 --append apparmor=0 > "$T/net.out" 2>&1 &
+python3 test/run-vm.py "$T/net.qcow2" "$T/vmlinuz" "$T/initrd" "$T/net" 640 --append apparmor=0 > "$T/net.out" 2>&1 &
 python3 test/run-vm.py "$T/ui.qcow2" "$T/vmlinuz" "$T/initrd" "$T/ui" 560 --append "apparmor=0 console=ttyAMA0 systemd.journald.forward_to_console=1 systemd.show_status=yes systemd.mask=bina-test.service" \
   --keys "@first frame:-,10:shot=1-home,1:right,1:right,2:right,3:ret,4:shot=2-list,2:ret,3:down,2:ret,30:shot=3-playing,1:ret,4:shot=4-paused,2:esc,10:shot=5-back,1:f12,2:down,2:left,2:left,3:shot=6-home,1:ret,@typed:-,3:shot=7-browser,2:hold=esc,20:shot=8-after-browser,1:right,1:right,2:ret,4:shot=9-power,1:ret,25:-" > "$T/ui.out" 2>&1 &
 wait
@@ -30,6 +30,8 @@ def px(n):  # average colour spread of a picture: a playing test clip is colourf
     return sum(max(d[i:i+3]) - min(d[i:i+3]) for i in range(0, len(d), 3)) / max(1, len(d) // 3)
 print('TEST PASS video plays on the screen' if px('3-playing') > 100 > px('5-back') else 'TEST FAIL video plays on the screen')
 P
+  MTOOLS_SKIP_CHECK=1 mcopy -n -o -i "$T/disk.img@@8M" ::/config.txt "$T/config.txt"   # below a dtoverlay line, "audio" would mean the HDMI sound
+  awk '/^dtoverlay=/{o=1} /^dtparam=audio=off/{if (o) bad=1; else ok=1} END{exit bad || !ok}' "$T/config.txt" && echo 'TEST PASS HDMI sound is not switched off in config.txt' || echo 'TEST FAIL HDMI sound is not switched off in config.txt'
   has "$T/pi3.log" 'Started bina-tv' 'the real Pi 3 kernel boots to the launcher'; ! grep -aq 'Kernel panic' "$T/pi3.log" || echo "TEST FAIL kernel panic on the Pi 3"
 } | tee "$T/results.txt"
 f=$(grep -c 'TEST FAIL' "$T/results.txt"); echo; echo "$(grep -c 'TEST PASS' "$T/results.txt") passed, $f failed"; [ "$f" = 0 ]

@@ -1,0 +1,12 @@
+[Unit]
+Description=WiFi menu of the TV screen (starts on demand)
+
+[Socket]
+ListenStream=/run/bina-wifi.sock
+SocketUser=tv
+SocketMode=0600
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

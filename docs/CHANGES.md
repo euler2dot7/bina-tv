@@ -29,6 +29,7 @@ explain them; the files are what counts.
 | Change | Where |
 |---|---|
 | Your WiFi, on WPA2: the Pi 3 radio is unreliable on routers that mix WPA2 and WPA3 | `stages/finalize.sh` |
+| WiFi menu on the TV: a root helper behind a socket that only the user `tv` can open. Only root can change the network or read its passwords | `bina-wifi`, `bina-wifi.socket`, `conf.d/bina-tv.conf` |
 | WiFi not blocked at first boot, country set | `rfkill_default.conf`, `stages/finalize.sh` |
 | Ethernet shares the WiFi: `10.42.0.1/24` with DHCP, DNS and NAT | `ethernet-share.nmconnection` |
 | Own NAT rules, loaded before NetworkManager: its own attempt can time out at first boot | `share.nft` |
@@ -47,6 +48,7 @@ explain them; the files are what counts.
 | `tv-web/` | small browser extension: arrow keys on any page, YouTube without ads and only in formats a Pi 3 can decode, RaiPlay without tracking consent |
 | `bina-cec`, `cec.toml` | the TV's remote as a keyboard |
 | `bina-usb` | USB drives appear under `/media`, read-only, so they can be pulled at any time |
+| `bina-wifi` | looks for WiFi networks and joins one; a failed try goes back to the network that worked |
 | `bina-netinfo`, `bina-failed@.service`, `bina-booted.service` | tell the launcher about WiFi and failed services |
 | `bina-update` | `lists`, `youtube` (both daily), `browser` (by hand) |
 | Packages | mpv, cage, seatd, SDL2, Mesa, Inter font, Samba, NFS server, v4l-utils, ir-keytable, alsa-utils, nftables, dnsmasq |

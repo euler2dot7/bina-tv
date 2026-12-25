@@ -27,7 +27,7 @@ One command, no root, and a card image that is ready at first boot.
 | ▶️ **YouTube without ads** | Search, channels and saved channels, without an account. |
 | 📡 **Live TV and videos** | RaiPlay, your own M3U channels, videos from USB or the shared folder, and a web browser. |
 | 🛡️ **Ads and trackers blocked twice** | In DNS, also for the device on the Ethernet port, and in the browser: ungoogled-chromium with uBlock Origin Lite. |
-| 🔌 **WiFi in, Ethernet out** | Joins your WiFi and shares it on the Ethernet port, with DHCP. |
+| 🔌 **WiFi in, Ethernet out** | Joins your WiFi and shares it on the Ethernet port, with DHCP. Pick another WiFi on the TV: Network, OK. |
 | 📁 **Shared folder and SSH** | Samba and NFS, visible on the TV under Videos. |
 | 🩺 **Says what is wrong** | Boot messages on HDMI, then WiFi, power, heat, memory-card and service problems on the home screen. |
 
@@ -119,6 +119,7 @@ In the repository they are in `boot/`.
 | Phone remote | `http://bina-tv.local` |
 | SSH | `ssh <SSH_USER>@bina-tv.local` |
 | Shared folder | `smb://bina-tv.local/Share` or NFS 4 `bina-tv.local:/media/Share`. If Windows refuses without a password, use the SSH user and password. |
+| Change WiFi | Network, OK, choose a network, type the password with the remote, a keyboard or the phone. Networks that worked are remembered. |
 | Unblock a site | add `server=/example.com/#` to `/etc/NetworkManager/dnsmasq.d/bina-tv.conf`, then restart NetworkManager |
 
 - **Do not plug the Ethernet port into your home router.** The Pi hands out addresses there.
@@ -131,6 +132,7 @@ In the repository they are in `boot/`.
 - Tested in virtual machines, which cannot test the graphics chip, hardware video decoding, HDMI sound, HDMI-CEC, the real WiFi radio or the real boot time.
 - Ads that are part of the video stream itself cannot be blocked, and YouTube still knows what you watch.
 - The browser is not updated by itself. Run `sudo bina-update browser` now and then, or build again.
+- The WiFi menu does not do hidden networks or sign-in with a user name (802.1X), and the Pi 3 may not manage networks that only offer WPA3.
 - Firmware for USB WiFi adapters is removed; only the built-in WiFi works.
 
 ## Not included

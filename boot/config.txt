@@ -10,13 +10,14 @@ initial_turbo=30
 auto_initramfs=0
 camera_auto_detect=0
 display_auto_detect=0
+# Headphone jack off, so HDMI is the only (default) sound output. This must stay above every dtoverlay line:
+# below one it would apply to that overlay, and the graphics overlay's "audio" is the HDMI sound
+dtparam=audio=off
 # Graphics, HDMI sound and HDMI-CEC
 dtoverlay=vc4-kms-v3d
 max_framebuffers=2
 disable_fw_kms_setup=1
 disable_overscan=1
 hdmi_force_hotplug=1
-# Headphone jack off, so HDMI is the only (default) sound output
-dtparam=audio=off
 # Remove this line to use Bluetooth
 dtoverlay=disable-bt

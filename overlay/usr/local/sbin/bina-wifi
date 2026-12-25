@@ -1,0 +1,74 @@
+#!/usr/bin/python3
+"""Look for WiFi networks and join one, for the TV's Network menu. systemd starts it as root for each request on
+/run/bina-wifi.sock, which only the user tv can open. It never sends a password back.
+  scan                              ->  N name-in-hex signal security state name ... then E
+  join name-in-hex security [password]  ->  E, or X reason (range, address, password)"""
+import fcntl, os, re, subprocess, sys, uuid
+DIR = os.environ.get("BINA_WIFI_DIR", "/etc/NetworkManager/system-connections")
+
+def nm(*a, wait=60):
+    return subprocess.run(["nmcli", *a], capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, timeout=wait, env={**os.environ, "LC_ALL": "C.UTF-8"})
+
+def say(*f):
+    try: print(*f, sep="\t", flush=True)
+    except OSError: pass   # the TV has gone to another screen; finish the job anyway
+
+def saved():
+    """UUID, name in hex and whether it is in use, for every WiFi network that has been set up."""
+    out = []
+    for l in nm("-t", "-f", "UUID,TYPE,ACTIVE", "connection", "show").stdout.splitlines():
+        u, kind, active = l.split(":")
+        if kind == "802-11-wireless":
+            out.append((u, nm("-e", "no", "-g", "802-11-wireless.ssid", "connection", "show", u).stdout.removesuffix("\n").encode().hex(), active == "yes"))
+    return out
+
+def security(s):
+    if "802.1X" in s or "WEP" in s or s == "WPA1": return "other"
+    return "psk" if "WPA1" in s or "WPA2" in s else "sae" if "WPA3" in s else "open"
+
+def scan():
+    mine, best = {}, {}
+    for _, name, active in saved(): mine[name] = "active" if active or mine.get(name) == "active" else "saved"
+    for l in nm("-t", "-f", "SIGNAL,SSID-HEX,SECURITY", "device", "wifi", "list", "--rescan", "yes").stdout.splitlines():
+        signal, name, sec = l.split(":", 2); name = name.lower()
+        if name.strip("0") and int(signal) > best.get(name, (-1,))[0]: best[name] = (int(signal), security(sec))
+    for name, (signal, sec) in sorted(best.items(), key=lambda x: (mine.get(x[0]) != "active", x[0] not in mine, -x[1][0])):
+        say("N", name, signal, sec, mine.get(name, ""), re.sub(r"[\x00-\x1f\x7f]", " ", bytes.fromhex(name).decode("utf-8", "replace")))
+    say("E")
+
+def profile(u, ssid, sec, password):
+    """Same settings as the network from config.env (stages/finalize.sh). It only joins by itself once it has worked."""
+    t = f"[connection]\nid=wifi-{u[:8]}\nuuid={u}\ntype=wifi\nautoconnect=false\nautoconnect-priority=100\nautoconnect-retries=0\n\n[wifi]\nmode=infrastructure\npowersave=2\nssid={''.join(f'{b};' for b in ssid)}\n\n"
+    if sec != "open":
+        t += f"[wifi-security]\nkey-mgmt={'sae' if sec == 'sae' else 'wpa-psk'}\npmf={3 if sec == 'sae' else 1}\npsk=" + password.replace("\\", "\\\\").replace(" ", "\\s") + "\n\n"
+    return t + "[ipv4]\nmethod=auto\nroute-metric=100\n\n[ipv6]\nmethod=auto\nroute-metric=100\n"
+
+def join(name, sec, password=""):
+    ssid = bytes.fromhex(name); have = saved(); same = [u for u, n, _ in have if n == name]; before = [u for u, _, a in have if a]
+    if not 0 < len(ssid) <= 32 or sec not in ("open", "psk", "sae"): return say("X", "password")
+    if password or not same:
+        if sec != "open" and not re.fullmatch(r"[ -~]{8,63}|[0-9a-fA-F]{64}", password): return say("X", "password")
+        u = str(uuid.uuid4()); path = f"{DIR}/wifi-{u[:8]}.nmconnection"
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f: f.write(profile(u, ssid, sec, password))
+        r = nm("connection", "load", path); new = True
+    else: u, new, path = same[0], False, None
+    try: r = nm("--wait", "50", "connection", "up", u); ok, why = r.returncode == 0, r.stderr
+    except subprocess.TimeoutExpired: ok, why = False, "timeout"
+    if ok:
+        if new:   # keep it, and forget older settings for the same network
+            nm("connection", "modify", u, "connection.autoconnect", "yes")
+            for o in same: nm("connection", "delete", o)
+        return say("E")
+    print(f"could not join: {why.strip()}", file=sys.stderr)
+    if new and nm("connection", "delete", u).returncode and os.path.exists(path): os.unlink(path); nm("connection", "reload")
+    if before and before[0] != u: nm("--wait", "0", "connection", "up", before[0])   # back to the network that worked
+    say("X", "range" if "could not be found" in why else "address" if "IP configuration" in why else "password")
+
+if __name__ == "__main__":
+    f = sys.stdin.readline(1000).rstrip("\n").split("\t", 3)
+    with open(os.environ.get("BINA_WIFI_LOCK", "/run/bina-wifi.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            if f[0] == "scan": scan()
+            elif f[0] == "join" and len(f) >= 3: join(*f[1:])
+        except (ValueError, OSError, subprocess.TimeoutExpired) as e: print(f"{f[0]}: {type(e).__name__}", file=sys.stderr); say("X", "error")
